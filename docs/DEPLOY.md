@@ -81,6 +81,10 @@ Send the reviewer the Vercel address (it's shown under **Domains** on the Vercel
 
 ## If something goes wrong
 
+**First, open `https://<your-site>.vercel.app/api/health`** in your browser. It checks the database and says in plain words what's wrong (for example `WRONG_PASSWORD` or `HOST_NOT_FOUND`) and how to fix it. `"ok": true` means the database is fine.
+
+After changing an Environment Variable, always redeploy: **Deployments** → the newest one → **⋯** → **Redeploy**. Vercel only picks up the new value on a new deployment.
+
 | What you see | What to do |
 |---|---|
 | The site loads but shows "Something went wrong" or no courts | Usually the connection string. In Vercel → **Settings** → **Environment Variables**, check that `DATABASE_URL` uses port **6543**, contains your real password, and has no `[ ]`. Then redeploy (see above). |

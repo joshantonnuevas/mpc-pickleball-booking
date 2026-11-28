@@ -8,6 +8,7 @@ import { COOKIE, login, logout, requireStaff, userForToken } from './auth.js';
 import { AppError } from './errors.js';
 import { rateLimit } from './rateLimit.js';
 import { prepareDatabase } from './setup.js';
+import { describeDbError } from './db/index.js';
 
 export function createApp(db, { staticDir, autoSetup = true } = {}) {
   const app = express();
@@ -25,12 +26,26 @@ export function createApp(db, { staticDir, autoSetup = true } = {}) {
     next();
   });
 
+  let ready = autoSetup ? null : Promise.resolve();
+
+  // Plain-language check that the database is reachable and set up. Open
+  // /api/health in a browser after deploying.
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await (ready ||= prepareDatabase(db).catch((err) => { ready = null; throw err; }));
+      const { n } = await db.one('SELECT count(*)::int AS n FROM courts');
+      res.json({ ok: true, database: 'connected', courts: n });
+    } catch (err) {
+      console.error('Health check failed:', err);
+      res.status(503).json({ ok: false, ...describeDbError(err) });
+    }
+  });
+
   // On the first API request, make sure the schema, demo data and staff account exist.
   // (On Vercel each cold start does this once; it's quick when everything is already there.)
-  let ready = autoSetup ? null : Promise.resolve();
   app.use('/api', (_req, _res, next) => {
     ready ||= prepareDatabase(db).catch((err) => { ready = null; throw err; });
-    ready.then(() => next(), next);
+    ready.then(() => next(), (err) => { console.error('Database setup failed:', describeDbError(err).problem); next(err); });
   });
 
   const secureCookie = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
