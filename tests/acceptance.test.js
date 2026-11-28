@@ -10,7 +10,7 @@ before(async () => {
   staff = client(srv.base);
   assert.equal((await staff.login()).status, 200);
 });
-after(() => srv.close());
+after(async () => srv.close());
 
 const avail = async (date) => (await player.get(`/api/availability?date=${date}`)).data;
 const slotStatus = (a, courtId, hour) => a.courts.find((c) => c.id === courtId).slots[hour].status;
@@ -105,12 +105,19 @@ test('two players racing for the same slot: exactly one wins', async () => {
   assert.equal(results.filter((r) => r.status === 409).length, 11);
 });
 
-test('database itself rejects a second claim on the same court hour', () => {
+test('database itself rejects a second claim on the same court hour', async () => {
   const date = D3();
-  const ins = srv.db.prepare("INSERT INTO slot_claims (court_id, date, hour, source_type, source_id) VALUES (1, ?, 3, 'block', 999)");
-  ins.run(date);
-  assert.throws(() => ins.run(date), /UNIQUE|PRIMARY KEY/);
-  srv.db.prepare('DELETE FROM slot_claims WHERE source_id = 999').run();
+  const sql = "INSERT INTO slot_claims (court_id, date, hour, source_type, source_id) VALUES (1, $1, 3, 'block', 999)";
+  await srv.db.run(sql, [date]);
+  await assert.rejects(() => srv.db.run(sql, [date]), /duplicate key value violates unique constraint "slot_claims_pkey"/);
+  await srv.db.run('DELETE FROM slot_claims WHERE source_id = 999');
+});
+
+test('database itself rejects promoting past capacity, even bypassing the app', async () => {
+  const s = await srv.db.one("SELECT id FROM sessions WHERE title = 'Intermediate Ladder'"); // seeded 8/8
+  await assert.rejects(() => srv.db.run(
+    "INSERT INTO registrations (reference, session_id, player_name, mobile, status, fee) VALUES ('X-1', $1, 'Sneaky', '09990000000', 'confirmed', 0)", [s.id],
+  ), /SESSION_FULL/);
 });
 
 test('declining and cancelling reopen the slots', async () => {

@@ -4,7 +4,8 @@ A web app for a pickleball venue. **Players** request private court time, join O
 
 Built for the Software Development Intern activity. Layout and navigation follow the provided prototype (Player and Staff views).
 
-- Stack: **Node.js 22.13 or newer, Express 5, SQLite (Node's built-in `node:sqlite`), React 19 + Vite**
+- Stack: **Node.js 20 or newer, Express 5, PostgreSQL (Supabase in production), React 19 + Vite**
+- Hosting: the React app and the API both deploy to **Vercel** (the API runs as one serverless function); the database is **Supabase** Postgres. Step-by-step guide: [`docs/DEPLOY.md`](docs/DEPLOY.md)
 - Demo data: Mactan Pickleball Club, 4 courts, Cebu time (Asia/Manila, UTC+8), Philippine pesos
 - Design decisions and trade-offs: [`docs/DESIGN.md`](docs/DESIGN.md)
 - What was tested and the results: [`docs/TESTING.md`](docs/TESTING.md)
@@ -13,12 +14,14 @@ Built for the Software Development Intern activity. Layout and navigation follow
 
 ## 1. Setup and run
 
-**Requirements:** Node.js **22.13 or newer** (developed and tested on Node 22). Nothing else: the database uses Node's built-in SQLite, so there is no native add-on to compile and no Visual Studio / build tools needed on Windows. Node may print a one-line `ExperimentalWarning: SQLite is an experimental feature`; it's harmless.
+**Live site:** deploy with Vercel + Supabase by following [`docs/DEPLOY.md`](docs/DEPLOY.md). No terminal is needed for that.
+
+**Run it on your own computer:** you need Node.js **20 or newer** and a Postgres database. The easiest database is a free Supabase project (copy its connection string, see DEPLOY.md step 1). A local Postgres works too.
 
 ```bash
 npm install
-cp .env.example .env          # then set STAFF_PASSWORD (or leave empty to get a generated one)
-npm run seed                  # creates data/pickleball.db with demo data
+cp .env.example .env          # set DATABASE_URL and STAFF_PASSWORD
+npm run seed                  # creates the tables and loads demo data (wipes existing data)
 npm run build                 # builds the React app into dist/
 npm start                     # http://localhost:3000
 ```
@@ -29,11 +32,11 @@ Development with hot reload (API on :3000, Vite on :5173 with a proxy):
 npm run dev                   # open http://localhost:5173
 ```
 
-`npm run seed` wipes and reloads the database at any time. If the database is empty when the server starts, it seeds itself.
+You don't have to run `npm run seed`: on the first request the server creates any missing tables (`server/db/schema.sql`, safe to run repeatedly) and loads the demo data if the database is empty. Set `SEED_DEMO_DATA=false` to start with an empty venue instead.
 
 ### Sign in as staff
 
-Open **Staff** in the top-right switch (or `/staff`) and sign in with the `STAFF_EMAIL` / `STAFF_PASSWORD` from your `.env`. If `STAFF_PASSWORD` was empty, `npm run seed` prints a generated password once. Credentials never live in source control: `.env` and the database are git-ignored, and only a bcrypt hash is stored.
+Open **Staff** in the top-right switch (or `/staff`) and sign in with the `STAFF_EMAIL` / `STAFF_PASSWORD` from your `.env`. If `STAFF_PASSWORD` was empty, `npm run seed` prints a generated password once. On Vercel these come from the project's Environment Variables. Credentials never live in source control: `.env` is git-ignored, and the database stores only a bcrypt hash of the password and SHA-256 hashes of session tokens.
 
 ### Demo data (dates are relative to "today" in Cebu)
 
@@ -49,12 +52,12 @@ To check a seeded request as a player: reference `MPC-1001`, mobile `09171230001
 ### Tests
 
 ```bash
-npm test                      # 19 API/integration tests, incl. a two-process race on one DB file
+TEST_DATABASE_URL=postgres://... npm test   # 20 API/integration tests, incl. a two-process race on one database
 npm start & npm run e2e       # 11 browser scenarios (needs Playwright + Chromium); screenshots go to recordings/
 RECORD=1 npm run e2e          # same, plus .webm screen recordings
 ```
 
-Run `npm run seed` before `npm run e2e` so it starts from the demo data.
+`TEST_DATABASE_URL` must point to a throwaway database: the tests wipe and reseed it. Run `npm run seed` before `npm run e2e` so it starts from the demo data.
 
 ---
 
@@ -78,7 +81,7 @@ sessions             type(open_play|clinic|private_lesson), title, court_id, dat
 blocks               court_id, date, start_hour, end_hour, reason
 
 slot_claims          PRIMARY KEY (court_id, date, hour), source_type(booking|session|block), source_id
-staff_users / staff_sessions / counters
+staff_users / staff_sessions        reference numbers come from Postgres sequences
 ```
 
 `slot_claims` is the heart of the booking rules. Every pending or confirmed booking, published session and staff block writes one row per court hour it occupies. The primary key makes it **impossible at the database level** for two things to hold the same court hour. Declining or cancelling deletes the rows, which reopens the hours. Full schema with comments: [`server/db/schema.sql`](server/db/schema.sql).
@@ -95,7 +98,7 @@ staff_users / staff_sessions / counters
 - **One request = one date.** A player can select many hours across many courts, but on one date. Changing the date with hours selected asks first and then clears them (explained in the dialog).
 - **Shared availability.** Pending and confirmed bookings, published sessions and staff blocks all occupy court time. Overlaps across any of these are rejected (including overlapping sessions and duplicate manual bookings). Back-to-back is fine: 9–10 and 10–11 don't overlap.
 - **All-or-nothing submission.** On submit the server re-checks every hour, the equipment stock and every price inside one write transaction. If any hour or item is unavailable, nothing is saved and the player is told exactly which items to fix (with a one-click "Remove unavailable items"). If any price differs from what the player saw, nothing is saved and the updated total is shown for review.
-- **Concurrency.** Writes run in `BEGIN IMMEDIATE` transactions (see `server/db/index.js`), and the database enforces the rules itself: the `slot_claims` primary key for court hours, a trigger for session capacity, a trigger for equipment stock, and a partial unique index for one active registration per mobile per session. Tested with 12 simultaneous browsers and with two separate server processes on one database file: exactly one wins.
+- **Concurrency.** Writes run in Postgres transactions that lock the rows they depend on (see `server/db/index.js`), and the database enforces the rules itself: the `slot_claims` primary key for court hours, a trigger for session capacity, a trigger for equipment stock, and a partial unique index for one active registration per mobile per session. Tested with 12 simultaneous browsers and with two separate server processes on one database: exactly one wins. This matters on Vercel, where many serverless instances run at once.
 - **Equipment stock** is per day: units held by pending and confirmed bookings on the same date count against it.
 - **Session capacity.** Pending, confirmed and checked-in registrations use capacity; waitlisted ones don't. If a player asks for a spot and the session filled up meanwhile, they are offered the waitlist instead of being queued silently. Promotion is blocked (in the UI and by the database) until a spot is free. A private lesson always has capacity 1.
 - **Status lookup** needs both the reference and the mobile number. A wrong value on either returns the same generic "not found", so references can't be probed. Mobile numbers are normalised, so `+63 917…`, `63917…` and `0917…` all match.
@@ -142,8 +145,8 @@ staff_users / staff_sessions / counters
 - Pending requests hold their hours until staff act. There is no automatic expiry yet.
 - Single staff role (no admin vs front-desk permissions). New staff users are added by re-seeding or SQL.
 - Courts can be edited but not added or removed from the UI (four demo courts are seeded; the code supports any number).
-- Rate limiting and sessions are in-memory / single-node, which suits one venue but not a multi-server deployment.
-- SQLite is ideal for one venue on one server. A multi-venue SaaS would move to Postgres, where the same rules map directly to a unique index and an exclusion constraint.
+- Rate limiting is in-memory per serverless instance, so on Vercel it is best-effort. A shared store (for example Upstash Redis) would make it strict. Staff sessions are stored in the database, so they work across instances.
+- Supabase's free tier pauses a project after a week without traffic; open the Supabase dashboard to resume it.
 
 ## 7. Project layout
 
@@ -151,15 +154,19 @@ staff_users / staff_sessions / counters
 server/
   app.js               Express app, CSRF guard, error handling
   auth.js              staff sign-in (bcrypt, hashed session tokens, HttpOnly cookie)
-  db/schema.sql        tables, constraints, triggers
+  db/schema.sql        tables, constraints, triggers (Postgres, safe to re-run)
+  db/index.js          connection pool and transactions (node-postgres)
+  setup.js             creates tables, seeds and adds the staff user on first request
   db/seed.js           demo data
   services/            booking rules: availability, bookings, sessions, staffOps, venue
   routes/              public (player) and staff routers
+api/index.js           Vercel serverless entry (wraps the Express app)
+vercel.json            Vercel build and routing
 client/src/
   player/              BookCourt, SessionList, StatusLookup
   staff/               Calendar, BookingDrawer, Sessions, Settings, Reports, modals
   components/ui.jsx    shared accessible building blocks
 tests/                 node:test integration tests
 scripts/               seed, browser walkthrough (e2e.cjs)
-docs/                  DESIGN.md, TESTING.md
+docs/                  DESIGN.md, TESTING.md, DEPLOY.md
 ```

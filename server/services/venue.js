@@ -2,22 +2,12 @@
 // venue (name, hours, prices) is read from these rows, never hard-coded.
 import { isWeekend } from '../time.js';
 
-export function getVenue(db) {
-  const v = db.prepare('SELECT * FROM venue WHERE id = 1').get();
-  return v && { ...v, show_open_play: !!v.show_open_play, show_coaching: !!v.show_coaching };
-}
-
-export function getCourts(db) {
-  return db.prepare('SELECT * FROM courts ORDER BY sort_order, id').all();
-}
-
-export function getCourt(db, id) {
-  return db.prepare('SELECT * FROM courts WHERE id = ?').get(id);
-}
+export const getVenue = (db) => db.one('SELECT * FROM venue WHERE id = 1');
+export const getCourts = (db) => db.all('SELECT * FROM courts ORDER BY sort_order, id');
+export const getCourt = (db, id) => db.one('SELECT * FROM courts WHERE id = $1', [id]);
 
 export function getEquipment(db, { enabledOnly = false } = {}) {
-  const sql = `SELECT * FROM equipment ${enabledOnly ? 'WHERE enabled = 1' : ''} ORDER BY sort_order, id`;
-  return db.prepare(sql).all().map((e) => ({ ...e, enabled: !!e.enabled }));
+  return db.all(`SELECT * FROM equipment ${enabledOnly ? 'WHERE enabled' : ''} ORDER BY sort_order, id`);
 }
 
 /** Hours (0-23) a court is open on any date. Custom hours wrap past midnight when close <= open. */
@@ -45,18 +35,18 @@ export function describeHours(court) {
 }
 
 /** Units of each equipment item held by pending/confirmed bookings on a date. */
-export function equipmentHeld(db, date, excludeBookingId = null) {
-  const rows = db.prepare(`
-    SELECT bi.equipment_id AS id, SUM(bi.qty) AS held
+export async function equipmentHeld(db, date, excludeBookingId = null) {
+  const rows = await db.all(`
+    SELECT bi.equipment_id AS id, SUM(bi.qty)::int AS held
       FROM booking_items bi JOIN bookings b ON b.id = bi.booking_id
-     WHERE b.date = ? AND b.status IN ('pending','confirmed') AND b.id IS NOT ?
-     GROUP BY bi.equipment_id`).all(date, excludeBookingId);
+     WHERE b.date = $1 AND b.status IN ('pending','confirmed') AND b.id IS DISTINCT FROM $2
+     GROUP BY bi.equipment_id`, [date, excludeBookingId]);
   return new Map(rows.map((r) => [r.id, r.held]));
 }
 
-export function equipmentAvailability(db, date) {
-  const held = equipmentHeld(db, date);
-  return getEquipment(db, { enabledOnly: true }).map((e) => ({
+export async function equipmentAvailability(db, date) {
+  const held = await equipmentHeld(db, date);
+  return (await getEquipment(db, { enabledOnly: true })).map((e) => ({
     ...e,
     available: Math.max(0, e.stock - (held.get(e.id) || 0)),
   }));

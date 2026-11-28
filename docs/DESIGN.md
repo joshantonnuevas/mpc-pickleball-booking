@@ -2,12 +2,13 @@
 
 Notes for walking a reviewer through the approach. Each section says what was chosen, why, and what was traded away.
 
-## 1. Stack: Express + SQLite + React (Vite)
+## 1. Stack: Express + PostgreSQL (Supabase) + React (Vite), hosted on Vercel
 
-- **Why:** the brief needs a real backend and database shared across browsers, plus a responsive UI. Express and React are widely known, so a reviewer can read the code without learning a framework. SQLite needs no database server: `npm install && npm run seed && npm start` is the whole setup.
-- **Why not Next.js / Postgres:** both would work, but add setup (a DB server, migrations tooling) without making the booking rules any safer. The rules live in SQL constraints that port directly to Postgres if the app grows.
-- **Built-in SQLite driver (`node:sqlite`):** an earlier version used better-sqlite3, which needs a C++ compiler on Windows when no prebuilt binary matches the Node version. Node's built-in driver removes that setup risk for reviewers. The trade-off is that it's still marked experimental in Node, so it prints a warning.
-- **No ORM:** the important logic *is* SQL (constraints, triggers, transactions). Plain prepared statements keep it visible.
+- **Why:** the brief needs a real backend and database shared across browsers, plus a responsive UI. Express and React are widely known, so a reviewer can read the code without learning a framework.
+- **Postgres on Supabase:** a managed Postgres with a free tier, so the live site has a real database without running a server. The app talks to it with plain SQL through `pg`, so it works with any Postgres (local, Supabase, Neon, RDS).
+- **Vercel:** builds the React app into static files and runs the whole Express API as one serverless function (`api/index.js`). The same Express app also runs as a normal server with `npm start`, so local development and production use identical code.
+- **History:** the first version used SQLite so reviewers could run it with no database server. Moving to a hosted database was needed to deploy: serverless functions have no persistent disk, so a database file would be lost between requests.
+- **No ORM:** the important logic *is* SQL (constraints, triggers, transactions). Plain parameterised queries keep it visible.
 
 ## 2. One table decides who holds a court hour
 
@@ -20,16 +21,16 @@ Private bookings, Open Play, coaching and staff blocks all compete for the same 
 
 ## 3. Race conditions are handled in the database, not in JavaScript
 
-"Check then insert" is only safe if nothing can sneak in between. Every write runs in `BEGIN IMMEDIATE`, which takes SQLite's write lock up front, and the critical invariants are also enforced by constraints:
+"Check then insert" is only safe if nothing can sneak in between. On Vercel many copies of the API can run at the same moment, so a lock inside JavaScript would protect nothing. Every write runs in one Postgres transaction, and the critical invariants are enforced by the database itself:
 
 | Invariant | Enforced by |
 |---|---|
 | One holder per court hour | `slot_claims` primary key |
-| Session capacity (pending + confirmed + checked-in ≤ capacity), including promotions | `BEFORE INSERT/UPDATE` triggers that `RAISE(ABORT, 'SESSION_FULL')` |
-| Equipment stock per day | `BEFORE INSERT` trigger on `booking_items` |
+| Session capacity (pending + confirmed + checked-in ≤ capacity), including promotions | `BEFORE INSERT/UPDATE` trigger that locks the session row (`FOR UPDATE`), counts, and raises `SESSION_FULL` |
+| Equipment stock per day | `BEFORE INSERT` trigger on `booking_items` that locks the equipment row and raises `OUT_OF_STOCK` |
 | One active registration per mobile per session | partial unique index |
 
-Constraint errors are translated into friendly 409 responses (`server/errors.js`). Proven by tests: 12 concurrent browsers for one slot, 8 for the last session spot, and two **separate server processes** on one database file (`tests/multiprocess.test.js`). Each time exactly one request wins.
+Constraint errors are translated into friendly 409 responses (`server/errors.js`). Proven by tests: 12 concurrent browsers for one slot, 8 for the last session spot, and two **separate server processes** on one database (`tests/multiprocess.test.js`). Each time exactly one request wins.
 
 ## 4. Quotes are frozen; prices are re-checked at submission
 
@@ -74,3 +75,10 @@ Improvements (documented as allowed by the brief):
 - Staff roles (owner vs front desk) and an audit log of who confirmed or cancelled what.
 - Rescheduling a confirmed booking (atomic: claim new hours, release old ones).
 - Move to Postgres with an exclusion constraint on `tstzrange` if bookings need minute-level times or multiple venues.
+
+## Deployment notes (Vercel + Supabase)
+
+- **Connection string:** use Supabase's *Transaction pooler* (port 6543). Serverless functions open many short-lived connections, and the pooler shares a small number of real connections between them. The app keeps at most 3 connections per instance (`PG_POOL_MAX`).
+- **Schema setup without a terminal:** the first API request runs `server/setup.js`: it creates missing tables (inside a Postgres advisory lock so two cold starts can't race), seeds demo data if the venue is empty, and adds the staff user from `STAFF_EMAIL` / `STAFF_PASSWORD`. The schema can also be pasted into Supabase's SQL Editor.
+- **Supabase's public API is closed off:** Row Level Security is turned on for every table with no policies, so Supabase's auto-generated REST API (reachable with the public "anon" key) can read or write nothing. Only the server, connecting with the database password, can.
+- **Secrets:** the database URL and staff password live only in Vercel's Environment Variables and in a local, git-ignored `.env`.

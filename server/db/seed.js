@@ -1,46 +1,34 @@
 // Demo data for Mactan Pickleball Club. Dates are relative to "today" in Cebu so
 // the demo always has upcoming sessions, whenever it is run.
-import crypto from 'node:crypto';
-import { hashPassword } from '../auth.js';
 import { submitPlayerRequest, changeBookingStatus } from '../services/bookings.js';
 import { createSession } from '../services/sessions.js';
 import { createBlock } from '../services/staffOps.js';
 import { addDays, manilaNow } from '../time.js';
 
-export function seedIfEmpty(db, { log = console.log } = {}) {
-  if (db.prepare('SELECT 1 FROM venue WHERE id = 1').get()) return false;
-  seed(db, { log });
-  return true;
+/** Seed only when the database has no venue yet. Safe if two cold starts race. */
+export async function seedIfEmpty(db, opts) {
+  if (await db.one('SELECT 1 FROM venue WHERE id = 1')) return false;
+  return seed(db, opts);
 }
 
-export function seed(db, { log = console.log, baseDate = manilaNow().date } = {}) {
+export async function seed(db, { log = console.log, baseDate = manilaNow().date } = {}) {
   const D1 = addDays(baseDate, 1);
   const D2 = addDays(baseDate, 2);
   const longAgo = { date: '2000-01-01', hour: 0 }; // lets seeding ignore "past slot" checks
 
-  db.prepare(`INSERT INTO venue (id, name, initials, location, contact, instructions)
-              VALUES (1, 'Mactan Pickleball Club', 'MPC', 'Lapu-Lapu City, Cebu', 'm.me/mactanpickleballclub',
-                      'Submit your request and the venue will confirm your schedule.')`).run();
+  // Inserting the venue row doubles as a lock: whoever inserts it does the seeding.
+  const claimed = await db.one(`INSERT INTO venue (id, name, initials, location, contact, instructions)
+    VALUES (1, 'Mactan Pickleball Club', 'MPC', 'Lapu-Lapu City, Cebu', 'm.me/mactanpickleballclub',
+            'Submit your request and the venue will confirm your schedule.')
+    ON CONFLICT (id) DO NOTHING RETURNING id`);
+  if (!claimed) return false;
 
-  const court = db.prepare('INSERT INTO courts (id, name, sort_order, mode, weekday_rate, weekend_rate) VALUES (?, ?, ?, ?, ?, ?)');
-  court.run(1, 'Court 1', 1, 'open24', 400, 400);
-  court.run(2, 'Court 2', 2, 'open24', 400, 500);
-  court.run(3, 'Court 3', 3, 'open24', 450, 550);
-  court.run(4, 'Court 4', 4, 'open24', 400, 450);
-
-  const item = db.prepare('INSERT INTO equipment (id, name, unit, price, stock, sort_order) VALUES (?, ?, ?, ?, ?, ?)');
-  item.run(1, 'Rental paddle', 'paddle', 80, 6, 1);
-  item.run(2, 'Ball pack', 'pack', 150, 12, 2);
-  item.run(3, 'Ball machine', 'booking', 300, 1, 3);
-
-  // Staff account. Credentials come from the environment, never from source.
-  const email = (process.env.STAFF_EMAIL || 'staff@mactanpickleball.test').toLowerCase();
-  let password = process.env.STAFF_PASSWORD;
-  if (!password) {
-    password = crypto.randomBytes(9).toString('base64url');
-    log(`\n  No STAFF_PASSWORD set. Generated one for this database:\n    email:    ${email}\n    password: ${password}\n`);
+  for (const [id, name, weekday, weekend] of [[1, 'Court 1', 400, 400], [2, 'Court 2', 400, 500], [3, 'Court 3', 450, 550], [4, 'Court 4', 400, 450]]) {
+    await db.run("INSERT INTO courts (id, name, sort_order, mode, weekday_rate, weekend_rate) VALUES ($1, $2, $1, 'open24', $3, $4)", [id, name, weekday, weekend]);
   }
-  db.prepare('INSERT INTO staff_users (email, name, password_hash) VALUES (?, ?, ?)').run(email, 'Front desk', hashPassword(password));
+  for (const [id, name, unit, price, stock] of [[1, 'Rental paddle', 'paddle', 80, 6], [2, 'Ball pack', 'pack', 150, 12], [3, 'Ball machine', 'booking', 300, 1]]) {
+    await db.run('INSERT INTO equipment (id, name, unit, price, stock, sort_order) VALUES ($1, $2, $3, $4, $5, $1)', [id, name, unit, price, stock]);
+  }
 
   // Sessions (published sessions occupy their court hours).
   const sessions = [
@@ -52,26 +40,31 @@ export function seed(db, { log = console.log, baseDate = manilaNow().date } = {}
     { type: 'open_play', title: 'Sunrise Open Play', description: 'Early games for all levels before work.', courtId: 3, date: D2, startHour: 6, endHour: 8, skillLevel: 'Beginner', fee: 180, capacity: 8, coach: '', fill: 2 },
     { type: 'open_play', title: 'Intermediate Ladder', description: 'Rotating doubles, winners move up.', courtId: 2, date: D2, startHour: 19, endHour: 21, skillLevel: 'Intermediate', fee: 250, capacity: 8, coach: '', fill: 8 },
   ];
-  const reg = db.prepare("INSERT INTO registrations (reference, session_id, player_name, mobile, status, fee) VALUES (?, ?, ?, ?, 'confirmed', ?)");
-  let refNo = 2001;
   for (const s of sessions) {
-    const { id } = createSession(db, s, longAgo);
+    const { id } = await createSession(db, s, longAgo);
     for (let i = 1; i <= s.fill; i++) {
-      reg.run(`MPC-OP-${refNo++}`, id, `${s.skillLevel === 'All levels' ? 'Demo' : s.skillLevel} Player ${i}`, `0917${String(id).padStart(2, '0')}${String(i).padStart(5, '0')}`, s.fee);
+      await db.run(`INSERT INTO registrations (reference, session_id, player_name, mobile, status, fee)
+                    VALUES ('MPC-OP-' || nextval('session_op_ref_seq'), $1, $2, $3, 'confirmed', $4)`,
+      [id, `${s.skillLevel} Player ${i}`, `0917${String(id).padStart(2, '0')}${String(i).padStart(5, '0')}`, s.fee]);
     }
   }
-  db.prepare("INSERT INTO counters (name, value) VALUES ('session_OP', ?)").run(refNo - 1);
 
   // Private court requests (go through the same rules as the player app).
-  const req = (name, mobile, slots, items = []) => submitPlayerRequest(db, {
-    selection: { date: D1, slots, items }, name, mobile, now: longAgo,
-  });
-  const b1 = req('Carlo Reyes', '09171230001', [{ courtId: 1, hour: 8 }]);
-  changeBookingStatus(db, b1.id, 'confirm');
-  req('Mia Santos', '09171230002', [{ courtId: 2, hour: 9 }]);
-  req('Josh Tan', '09171256170', [{ courtId: 2, hour: 8 }]);
-  req('Josh Tan', '09171256170', [{ courtId: 2, hour: 6 }], [{ equipmentId: 1, qty: 1 }]);
+  const req = (name, mobile, slots, items = []) => submitPlayerRequest(db, { selection: { date: D1, slots, items }, name, mobile, now: longAgo });
+  const b1 = await req('Carlo Reyes', '09171230001', [{ courtId: 1, hour: 8 }]);
+  await changeBookingStatus(db, b1.id, 'confirm');
+  await req('Mia Santos', '09171230002', [{ courtId: 2, hour: 9 }]);
+  await req('Josh Tan', '09171256170', [{ courtId: 2, hour: 8 }]);
+  await req('Josh Tan', '09171256170', [{ courtId: 2, hour: 6 }], [{ equipmentId: 1, qty: 1 }]);
 
-  createBlock(db, { courtId: 4, date: D2, startHour: 12, endHour: 14, reason: 'Maintenance' });
+  await createBlock(db, { courtId: 4, date: D2, startHour: 12, endHour: 14, reason: 'Maintenance' });
   log(`Seeded Mactan Pickleball Club demo data (sessions and requests on ${D1} and ${D2}).`);
+  return true;
+}
+
+/** Drop every app table so `npm run seed` can start fresh. */
+export async function resetDatabase(db) {
+  await db.run(`DROP TABLE IF EXISTS staff_sessions, staff_users, slot_claims, blocks, registrations, sessions,
+                booking_items, booking_slots, bookings, equipment, courts, venue CASCADE;
+                DROP SEQUENCE IF EXISTS booking_ref_seq, session_op_ref_seq, session_co_ref_seq;`);
 }

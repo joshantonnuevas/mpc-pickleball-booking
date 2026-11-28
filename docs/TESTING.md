@@ -1,8 +1,8 @@
 # Test checklist and results
 
-Run on 28 Nov 2026 against a freshly seeded database.
+Run on 28 Nov 2026 against a freshly seeded PostgreSQL 16 database (the same engine Supabase runs).
 
-- `npm test`: **19 / 19 passed** (API and database tests, `tests/`)
+- `npm test`: **20 / 20 passed** (API and database tests, `tests/`)
 - `npm run e2e`: **11 / 11 passed** (real Chromium, desktop 1440px and iPhone 13 at 390px; screenshots in `recordings/`)
 
 ## Acceptance checks from the brief
@@ -17,7 +17,7 @@ Run on 28 Nov 2026 against a freshly seeded database.
 | 5 | Change a rate; submitted quote stays the same | API + e2e: Court 1 rate set to ₱999, lookup total and per-hour rate unchanged | ✅ Pass |
 | **Conflict handling** ||||
 | 6 | Booking an occupied slot is rejected | API: request for a pending hour → 409 UNAVAILABLE; UI disables the slot | ✅ Pass |
-| 7 | Two browsers submit the same free slot; only one claims it | e2e: two browser contexts; API: 12 concurrent clients → 1 × 201, 11 × 409; **two server processes on one DB file** → 1 winner of 20 | ✅ Pass |
+| 7 | Two browsers submit the same free slot; only one claims it | e2e: two browser contexts; API: 12 concurrent clients → 1 × 201, 11 × 409; **two server processes on one database** → 1 winner of 20 | ✅ Pass |
 | 8 | Multi-slot request with one conflict saves nothing | API + e2e: the free hour in the losing request is still Available afterwards | ✅ Pass |
 | 9 | Cancel or decline reopens slots | API: decline and cancel both return hours to Available; e2e: decline via drawer | ✅ Pass |
 | 10 | Price changed between viewing and submitting | API: stale rate → 409 PRICE_CHANGED with updated quote, nothing saved | ✅ Pass |
@@ -28,7 +28,7 @@ Run on 28 Nov 2026 against a freshly seeded database.
 | 14 | Fill a session; next player can join the waitlist | API: Beginner 6/8 → two more join → next gets SESSION_FULL then waitlists; e2e: full Advanced session → Join waitlist | ✅ Pass |
 | 15 | Duplicate active registration (same mobile, same session) refused | API | ✅ Pass |
 | 16 | Free a spot and promote one player | API + e2e: Promote disabled/refused while full; Free spot → Promote → Confirmed; player lookup shows Confirmed | ✅ Pass |
-| 17 | Last spot can't be taken twice concurrently | API: 8 simultaneous requests for a 1-place clinic → exactly 1 succeeds | ✅ Pass |
+| 17 | Last spot can't be taken twice concurrently | API: 8 simultaneous requests for a 1-place clinic → exactly 1 succeeds; two server processes → 1 winner; a direct SQL insert into a full session is refused by the database (SESSION_FULL) | ✅ Pass |
 | 18 | Book the last coaching place; private booking can't overlap it | API + e2e: private lesson booked, shows Full; Court 1 4 PM is Booked and a request for it is rejected | ✅ Pass |
 | 19 | Overlapping sessions, duplicate manual bookings, blocks over booked time rejected | API + e2e | ✅ Pass |
 | 20 | Closed courts and custom hours respected | API: custom 8 AM–8 PM closes 7 AM and 8 PM; Closed mode closes every hour | ✅ Pass |
@@ -47,3 +47,7 @@ Run on 28 Nov 2026 against a freshly seeded database.
 | Keyboard / focus | Visible focus ring, dialogs trap focus and close on Escape, slot buttons use `aria-pressed` | ✅ |
 | Status without colour | Every slot and badge has a text label (and slots an icon) | ✅ |
 | Empty / loading / error states | No sessions → next date suggestion; spinners; network/server errors with Try again | ✅ |
+
+## Deployment check
+
+The Vercel entry (`api/index.js`) was started against a brand-new empty database with three simultaneous first requests: all returned 200, the tables and demo data were created exactly once, and the staff user from the environment variables could sign in.

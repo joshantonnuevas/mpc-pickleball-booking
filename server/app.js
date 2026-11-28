@@ -7,11 +7,12 @@ import { staffRoutes } from './routes/staff.js';
 import { COOKIE, login, logout, requireStaff, userForToken } from './auth.js';
 import { AppError } from './errors.js';
 import { rateLimit } from './rateLimit.js';
+import { prepareDatabase } from './setup.js';
 
-export function createApp(db, { staticDir } = {}) {
+export function createApp(db, { staticDir, autoSetup = true } = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback');
+  app.set('trust proxy', process.env.VERCEL ? true : 'loopback'); // real client IP for rate limiting
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
 
@@ -24,19 +25,27 @@ export function createApp(db, { staticDir } = {}) {
     next();
   });
 
-  const secureCookie = process.env.NODE_ENV === 'production';
-  app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60 * 1000, max: 20 }), (req, res) => {
-    const result = login(db, req.body.email, req.body.password);
+  // On the first API request, make sure the schema, demo data and staff account exist.
+  // (On Vercel each cold start does this once; it's quick when everything is already there.)
+  let ready = autoSetup ? null : Promise.resolve();
+  app.use('/api', (_req, _res, next) => {
+    ready ||= prepareDatabase(db).catch((err) => { ready = null; throw err; });
+    ready.then(() => next(), next);
+  });
+
+  const secureCookie = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
+  app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60 * 1000, max: 20 }), async (req, res) => {
+    const result = await login(db, req.body.email, req.body.password);
     if (!result) throw new AppError(401, 'BAD_CREDENTIALS', 'Email or password is incorrect.');
     res.cookie(COOKIE, result.token, { httpOnly: true, sameSite: 'lax', secure: secureCookie, maxAge: result.maxAge, path: '/' });
     res.json({ user: result.user });
   });
-  app.post('/api/auth/logout', (req, res) => {
-    logout(db, req.cookies?.[COOKIE]);
+  app.post('/api/auth/logout', async (req, res) => {
+    await logout(db, req.cookies?.[COOKIE]);
     res.clearCookie(COOKIE, { path: '/' });
     res.json({ ok: true });
   });
-  app.get('/api/auth/me', (req, res) => res.json({ user: userForToken(db, req.cookies?.[COOKIE]) }));
+  app.get('/api/auth/me', async (req, res) => res.json({ user: await userForToken(db, req.cookies?.[COOKIE]) }));
 
   app.use('/api', publicRoutes(db));
   app.use('/api/staff', requireStaff(db), staffRoutes(db));

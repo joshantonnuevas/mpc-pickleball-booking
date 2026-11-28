@@ -3,8 +3,8 @@ import { getCourts, openHours, rateFor, describeHours } from './venue.js';
 import { isPast, manilaNow } from '../time.js';
 
 /** All claims for a date, keyed "courtId:hour", joined with what holds them. */
-export function claimsForDate(db, date) {
-  const rows = db.prepare(`
+export async function claimsForDate(db, date) {
+  const rows = await db.all(`
     SELECT c.court_id, c.hour, c.source_type, c.source_id,
            b.status AS booking_status, b.reference AS booking_ref, b.player_name,
            s.title AS session_title, s.type AS session_type,
@@ -13,7 +13,7 @@ export function claimsForDate(db, date) {
       LEFT JOIN bookings b ON c.source_type = 'booking' AND b.id = c.source_id
       LEFT JOIN sessions s ON c.source_type = 'session' AND s.id = c.source_id
       LEFT JOIN blocks   k ON c.source_type = 'block'   AND k.id = c.source_id
-     WHERE c.date = ?`).all(date);
+     WHERE c.date = $1`, [date]);
   return new Map(rows.map((r) => [`${r.court_id}:${r.hour}`, r]));
 }
 
@@ -22,9 +22,9 @@ export function claimsForDate(db, date) {
  * status: available | pending | booked | closed | past
  * (Private details such as names are never included here.)
  */
-export function dayAvailability(db, date, now = manilaNow()) {
-  const claims = claimsForDate(db, date);
-  return getCourts(db).map((court) => {
+export async function dayAvailability(db, date, now = manilaNow()) {
+  const claims = await claimsForDate(db, date);
+  return (await getCourts(db)).map((court) => {
     const open = openHours(court);
     const slots = [];
     for (let hour = 0; hour < 24; hour++) {

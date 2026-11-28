@@ -1,42 +1,76 @@
-// Node's built-in SQLite driver: no native add-on to compile, so `npm install`
-// works on Windows/macOS/Linux without build tools (Node 22.13+).
-import { DatabaseSync } from 'node:sqlite';
+// PostgreSQL access (Supabase in production, any Postgres locally).
+import pg from 'pg';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const SCHEMA = fs.readFileSync(path.join(here, 'schema.sql'), 'utf8');
 
-/** Open (and migrate) the SQLite database. */
-export function openDb(file = process.env.DATABASE_FILE || 'data/pickleball.db') {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA busy_timeout = 5000'); // wait for the write lock instead of failing
-  if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL'); // readers don't block the writer
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec(fs.readFileSync(path.join(here, 'schema.sql'), 'utf8'));
+// Return DATE columns as 'YYYY-MM-DD' strings (no time-zone shifting) and
+// COUNT/SUM bigints as numbers.
+pg.types.setTypeParser(1082, (v) => v);
+pg.types.setTypeParser(20, (v) => Number(v));
+pg.types.setTypeParser(1700, (v) => Number(v));
+
+function sslFor(url) {
+  if (process.env.PGSSL === 'disable') return false;
+  const host = new URL(url).hostname;
+  return ['localhost', '127.0.0.1', '::1'].includes(host) ? false : { rejectUnauthorized: false };
+}
+
+/** Small wrapper so services read naturally: db.all / db.one / db.run / db.tx. */
+function wrap(runner) {
+  // Without parameters, use the simple protocol so multi-statement SQL (the schema) works.
+  const q = (sql, params = []) => (params.length ? runner.query(sql, params) : runner.query(sql));
+  return {
+    all: async (sql, params) => (await q(sql, params)).rows,
+    one: async (sql, params) => (await q(sql, params)).rows[0],
+    run: (sql, params) => q(sql, params),
+  };
+}
+
+export function openDb(url = process.env.DATABASE_URL) {
+  if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env and add your Postgres/Supabase connection string.');
+  // Serverless functions keep few connections each; Supabase's pooler multiplexes them.
+  const pool = new pg.Pool({ connectionString: url, ssl: sslFor(url), max: Number(process.env.PG_POOL_MAX || 3), idleTimeoutMillis: 10_000 });
+  const db = wrap(pool);
+  db.pool = pool;
+
+  /**
+   * Run fn(tx) in one transaction. Anything thrown rolls the whole thing back,
+   * so a request is saved completely or not at all.
+   */
+  db.tx = async (fn) => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(wrap(client));
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  };
+  db.close = () => pool.end();
   return db;
 }
 
-/**
- * Run fn inside BEGIN IMMEDIATE: the write lock is taken up front, so the
- * "check availability, then insert" sequence can never interleave with another
- * request (even from another process). Any throw rolls everything back.
- */
-export function writeTx(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+/** Create/upgrade the schema. Idempotent; an advisory lock stops two cold starts racing. */
+export async function migrate(db) {
+  await db.tx(async (tx) => {
+    await tx.run('SELECT pg_advisory_xact_lock(424242)');
+    await tx.run(SCHEMA);
+  });
 }
 
-/** Next number for a named sequence (e.g. booking references). */
-export function nextCounter(db, name, start) {
-  db.prepare('INSERT OR IGNORE INTO counters(name, value) VALUES (?, ?)').run(name, start - 1);
-  return db.prepare('UPDATE counters SET value = value + 1 WHERE name = ? RETURNING value').get(name).value;
+/** Next reference number from a Postgres sequence. */
+export async function nextRef(tx, sequence) {
+  return (await tx.one(`SELECT nextval('${sequence}')::int AS n`)).n;
 }
+
+/** True when the error is Postgres' unique-violation on the given constraint. */
+export const isUniqueViolation = (err, constraint) => err?.code === '23505' && (!constraint || err.constraint === constraint);

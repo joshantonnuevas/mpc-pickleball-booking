@@ -18,56 +18,56 @@ export function staffRoutes(db) {
   };
   const idParam = (req) => requireInt(req.params.id, 'id', { min: 1 });
 
-  r.get('/settings', (_req, res) => {
+  r.get('/settings', async (_req, res) => {
     res.json({
-      venue: getVenue(db),
-      courts: getCourts(db).map((c) => ({ ...c, hoursLabel: describeHours(c) })),
-      equipment: getEquipment(db),
+      venue: await getVenue(db),
+      courts: (await getCourts(db)).map((c) => ({ ...c, hoursLabel: describeHours(c) })),
+      equipment: await getEquipment(db),
       blockReasons: BLOCK_REASONS,
     });
   });
-  r.put('/venue', (req, res) => { updateVenue(db, req.body); res.json({ venue: getVenue(db) }); });
-  r.put('/courts/:id', (req, res) => res.json(updateCourt(db, idParam(req), req.body)));
-  r.put('/equipment/:id', (req, res) => { updateEquipment(db, idParam(req), req.body); res.json({ ok: true }); });
+  r.put('/venue', async (req, res) => { await updateVenue(db, req.body); res.json({ venue: await getVenue(db) }); });
+  r.put('/courts/:id', async (req, res) => res.json(await updateCourt(db, idParam(req), req.body)));
+  r.put('/equipment/:id', async (req, res) => { await updateEquipment(db, idParam(req), req.body); res.json({ ok: true }); });
 
-  r.get('/calendar', (req, res) => res.json(staffCalendar(db, dateParam(req))));
+  r.get('/calendar', async (req, res) => res.json(await staffCalendar(db, dateParam(req))));
 
-  r.get('/bookings', (req, res) => {
+  r.get('/bookings', async (req, res) => {
     const { status, date } = req.query;
-    res.json({ bookings: listBookings(db, { status: status || undefined, date: date || undefined }) });
+    res.json({ bookings: await listBookings(db, { status: status || undefined, date: date || undefined }) });
   });
-  r.get('/bookings/:id', (req, res) => {
-    const b = getBookingDetail(db, idParam(req));
+  r.get('/bookings/:id', async (req, res) => {
+    const b = await getBookingDetail(db, idParam(req));
     if (!b) throw notFound('Booking not found.');
     res.json(b);
   });
-  r.post('/bookings', (req, res) => {
+  r.post('/bookings', async (req, res) => {
     const source = SOURCES.includes(req.body.source) ? req.body.source : 'walk_in';
-    const result = createManualBooking(db, {
+    const result = await createManualBooking(db, {
       selection: parseSelection(req.body), name: requireName(req.body.name), mobile: requireMobile(req.body.mobile), source,
     });
     res.status(201).json(result);
   });
   for (const action of ['confirm', 'decline', 'cancel']) {
-    r.post(`/bookings/:id/${action}`, (req, res) => res.json(changeBookingStatus(db, idParam(req), action, String(req.body?.note || '').slice(0, 300))));
+    r.post(`/bookings/:id/${action}`, async (req, res) => res.json(await changeBookingStatus(db, idParam(req), action, String(req.body?.note || '').slice(0, 300))));
   }
 
-  r.post('/blocks', (req, res) => res.status(201).json(createBlock(db, req.body)));
-  r.delete('/blocks/:id', (req, res) => res.json(deleteBlock(db, idParam(req))));
+  r.post('/blocks', async (req, res) => res.status(201).json(await createBlock(db, req.body)));
+  r.delete('/blocks/:id', async (req, res) => res.json(await deleteBlock(db, idParam(req))));
 
-  r.get('/sessions', (req, res) => res.json({ sessions: listStaffSessions(db, { date: dateParam(req) }) }));
-  r.post('/sessions', (req, res) => res.status(201).json(createSession(db, parseSessionInput(req.body))));
-  r.post('/sessions/:id/cancel', (req, res) => res.json(cancelSession(db, idParam(req))));
+  r.get('/sessions', async (req, res) => res.json({ sessions: await listStaffSessions(db, { date: dateParam(req) }) }));
+  r.post('/sessions', async (req, res) => res.status(201).json(await createSession(db, parseSessionInput(req.body))));
+  r.post('/sessions/:id/cancel', async (req, res) => res.json(await cancelSession(db, idParam(req))));
   for (const action of ['confirm', 'decline', 'check_in', 'release', 'promote']) {
-    r.post(`/registrations/:id/${action}`, (req, res) => res.json(changeRegistrationStatus(db, idParam(req), action)));
+    r.post(`/registrations/:id/${action}`, async (req, res) => res.json(await changeRegistrationStatus(db, idParam(req), action)));
   }
 
-  r.get('/reports', (req, res) => res.json(dailyReport(db, dateParam(req))));
-  r.get('/reports.csv', (req, res) => {
+  r.get('/reports', async (req, res) => res.json(await dailyReport(db, dateParam(req))));
+  r.get('/reports.csv', async (req, res) => {
     const date = dateParam(req);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="bookings-${date}.csv"`);
-    res.send(`﻿${reportCsv(dailyReport(db, date))}`);
+    res.send(`\uFEFF${reportCsv(await dailyReport(db, date))}`);
   });
 
   return r;

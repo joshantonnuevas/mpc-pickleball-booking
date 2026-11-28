@@ -1,6 +1,6 @@
 // Private court bookings: quoting, submitting, staff decisions, lookup.
-import { writeTx, nextCounter } from '../db/index.js';
-import { badRequest, conflict, notFound, translateDbError } from '../errors.js';
+import { nextRef, isUniqueViolation } from '../db/index.js';
+import { AppError, badRequest, conflict, notFound, translateDbError } from '../errors.js';
 import { getCourts, getEquipment, getVenue, openHours, rateFor, equipmentHeld } from './venue.js';
 import { isPast, isValidDate, manilaNow, formatHour } from '../time.js';
 import { requireInt } from '../validate.js';
@@ -37,10 +37,10 @@ export function parseSelection(body) {
  * booked. Never throws for availability problems: it returns them so the
  * player can be told exactly what to revise.
  */
-export function buildQuote(db, { date, slots, items }, { now = manilaNow(), excludeBookingId = null } = {}) {
-  const courts = new Map(getCourts(db).map((c) => [c.id, c]));
-  const equipment = new Map(getEquipment(db).map((e) => [e.id, e]));
-  const claimStmt = db.prepare('SELECT source_type, source_id FROM slot_claims WHERE court_id = ? AND date = ? AND hour = ?');
+export async function buildQuote(db, { date, slots, items }, { now = manilaNow() } = {}) {
+  const courts = new Map((await getCourts(db)).map((c) => [c.id, c]));
+  const equipment = new Map((await getEquipment(db)).map((e) => [e.id, e]));
+  const claimed = new Set((await db.all('SELECT court_id, hour FROM slot_claims WHERE date = $1', [date])).map((c) => `${c.court_id}:${c.hour}`));
   const problems = [];
   const lines = [];
 
@@ -48,16 +48,15 @@ export function buildQuote(db, { date, slots, items }, { now = manilaNow(), excl
     const court = courts.get(s.courtId);
     if (!court) { problems.push({ type: 'slot', courtId: s.courtId, hour: s.hour, reason: 'Court not found' }); continue; }
     const label = `${court.name} · ${formatHour(s.hour)}–${formatHour(s.hour + 1)}`;
-    const claim = claimStmt.get(s.courtId, date, s.hour);
     let reason = null;
     if (!openHours(court).has(s.hour)) reason = 'Court is closed at this hour';
-    else if (claim && !(claim.source_type === 'booking' && claim.source_id === excludeBookingId)) reason = 'Already booked or held';
+    else if (claimed.has(`${s.courtId}:${s.hour}`)) reason = 'Already booked or held';
     else if (isPast(date, s.hour, now)) reason = 'This time has passed';
     if (reason) problems.push({ type: 'slot', courtId: s.courtId, hour: s.hour, label, reason });
     lines.push({ courtId: court.id, courtName: court.name, hour: s.hour, rate: rateFor(court, date), expectedRate: s.expectedRate });
   }
 
-  const held = equipmentHeld(db, date, excludeBookingId);
+  const held = await equipmentHeld(db, date);
   const itemLines = [];
   for (const i of items) {
     const e = equipment.get(i.equipmentId);
@@ -82,66 +81,57 @@ export function buildQuote(db, { date, slots, items }, { now = manilaNow(), excl
   };
 }
 
-function newReference(db) {
-  const { initials } = getVenue(db);
-  return `${initials}-${nextCounter(db, 'booking', 1001)}`;
-}
-
-/** Insert a booking, its quoted lines and its slot claims. Caller holds the write transaction. */
-function insertBooking(db, { quote, name, mobile, status, source }) {
-  const reference = newReference(db);
-  const { id } = db.prepare(`
+/** Insert a booking, its quoted lines and its slot claims inside the caller's transaction. */
+async function insertBooking(tx, { quote, name, mobile, status, source }) {
+  const { initials } = await getVenue(tx);
+  const reference = `${initials}-${await nextRef(tx, 'booking_ref_seq')}`;
+  const { id } = await tx.one(`
     INSERT INTO bookings (reference, player_name, mobile, date, status, source, court_total, equipment_total, total)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
-    .get(reference, name, mobile, quote.date, status, source, quote.courtTotal, quote.equipmentTotal, quote.total);
-  const slotStmt = db.prepare('INSERT INTO booking_slots (booking_id, court_id, date, hour, rate) VALUES (?, ?, ?, ?, ?)');
-  const claimStmt = db.prepare("INSERT INTO slot_claims (court_id, date, hour, source_type, source_id) VALUES (?, ?, ?, 'booking', ?)");
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+  [reference, name, mobile, quote.date, status, source, quote.courtTotal, quote.equipmentTotal, quote.total]);
   for (const l of quote.lines) {
-    slotStmt.run(id, l.courtId, quote.date, l.hour, l.rate);
-    claimStmt.run(l.courtId, quote.date, l.hour, id); // PRIMARY KEY rejects any double claim
+    await tx.run('INSERT INTO booking_slots (booking_id, court_id, date, hour, rate) VALUES ($1, $2, $3, $4, $5)', [id, l.courtId, quote.date, l.hour, l.rate]);
+    // The slot_claims primary key rejects any double claim, even from a simultaneous request.
+    await tx.run("INSERT INTO slot_claims (court_id, date, hour, source_type, source_id) VALUES ($1, $2, $3, 'booking', $4)", [l.courtId, quote.date, l.hour, id]);
   }
-  const itemStmt = db.prepare('INSERT INTO booking_items (booking_id, equipment_id, name, qty, unit_price, line_total) VALUES (?, ?, ?, ?, ?, ?)');
-  for (const i of quote.items) itemStmt.run(id, i.equipmentId, i.name, i.qty, i.unitPrice, i.lineTotal);
+  for (const i of quote.items) {
+    await tx.run('INSERT INTO booking_items (booking_id, equipment_id, name, qty, unit_price, line_total) VALUES ($1, $2, $3, $4, $5, $6)',
+      [id, i.equipmentId, i.name, i.qty, i.unitPrice, i.lineTotal]);
+  }
   return { id, reference };
 }
 
 /**
- * Player submission. All-or-nothing: if any hour or item is unavailable, or a
- * price differs from what the player reviewed, nothing is saved.
+ * Shared by player and staff submissions. All-or-nothing: if any hour or item
+ * is unavailable (including one taken by a simultaneous request a moment ago),
+ * the transaction rolls back and the player gets an updated list of problems.
  */
-export function submitPlayerRequest(db, { selection, name, mobile, now = manilaNow() }) {
+async function submit(db, { selection, name, mobile, status, source, checkPrices, now }) {
   try {
-    return writeTx(db, () => {
-      const quote = buildQuote(db, selection, { now });
-      if (quote.problems.length) {
-        throw conflict('UNAVAILABLE', 'Some of your selections are no longer available. Nothing was booked.', { quote });
-      }
-      if (quote.priceChanged) {
-        throw conflict('PRICE_CHANGED', 'Prices changed since you started. Please review the updated total.', { quote });
-      }
-      const { id, reference } = insertBooking(db, { quote, name, mobile, status: 'pending', source: 'online' });
-      return { id, reference, status: 'pending', quote };
+    return await db.tx(async (tx) => {
+      const quote = await buildQuote(tx, selection, { now });
+      if (quote.problems.length) throw conflict('UNAVAILABLE', 'Some of your selections are no longer available. Nothing was booked.', { quote });
+      if (checkPrices && quote.priceChanged) throw conflict('PRICE_CHANGED', 'Prices changed since you started. Please review the updated total.', { quote });
+      const { id, reference } = await insertBooking(tx, { quote, name, mobile, status, source });
+      return { id, reference, status, quote };
     });
   } catch (err) {
+    if (err instanceof AppError) throw err;
+    // Lost a race on a court hour or the last unit of stock: report it like any other conflict.
+    if (isUniqueViolation(err, 'slot_claims_pkey') || /OUT_OF_STOCK/.test(err?.message)) {
+      const quote = await buildQuote(db, selection, { now });
+      throw conflict('UNAVAILABLE', 'Some of your selections were just taken by someone else. Nothing was booked.', { quote });
+    }
     throw translateDbError(err);
   }
 }
 
+export const submitPlayerRequest = (db, { selection, name, mobile, now = manilaNow() }) =>
+  submit(db, { selection, name, mobile, status: 'pending', source: 'online', checkPrices: true, now });
+
 /** Staff manual booking: saved as confirmed. Same overlap rules as players. */
-export function createManualBooking(db, { selection, name, mobile, source, now = manilaNow() }) {
-  try {
-    return writeTx(db, () => {
-      const quote = buildQuote(db, selection, { now });
-      if (quote.problems.length) {
-        throw conflict('UNAVAILABLE', 'Some selected hours are not available.', { quote });
-      }
-      const { id, reference } = insertBooking(db, { quote, name, mobile, status: 'confirmed', source });
-      return { id, reference, status: 'confirmed', quote };
-    });
-  } catch (err) {
-    throw translateDbError(err);
-  }
-}
+export const createManualBooking = (db, { selection, name, mobile, source, now = manilaNow() }) =>
+  submit(db, { selection, name, mobile, status: 'confirmed', source, checkPrices: false, now });
 
 const TRANSITIONS = {
   confirm: { from: ['pending'], to: 'confirmed' },
@@ -150,48 +140,47 @@ const TRANSITIONS = {
 };
 
 /** Confirm / decline / cancel a whole request. Declining or cancelling frees its hours. */
-export function changeBookingStatus(db, id, action, note = '') {
+export async function changeBookingStatus(db, id, action, note = '') {
   const t = TRANSITIONS[action];
   if (!t) throw badRequest('Unknown action.');
-  return writeTx(db, () => {
-    const b = db.prepare('SELECT * FROM bookings WHERE id = ?').get(id);
+  await db.tx(async (tx) => {
+    const b = await tx.one('SELECT * FROM bookings WHERE id = $1 FOR UPDATE', [id]);
     if (!b) throw notFound('Booking not found.');
-    if (!t.from.includes(b.status)) {
-      throw conflict('INVALID_STATUS', `A ${b.status} booking can't be ${t.to}.`);
-    }
-    db.prepare("UPDATE bookings SET status = ?, staff_note = ?, updated_at = datetime('now') WHERE id = ?").run(t.to, note, id);
+    if (!t.from.includes(b.status)) throw conflict('INVALID_STATUS', `A ${b.status} booking can't be ${t.to}.`);
+    await tx.run('UPDATE bookings SET status = $1, staff_note = $2, updated_at = now() WHERE id = $3', [t.to, note, id]);
     if (!ACTIVE.includes(t.to)) {
-      db.prepare("DELETE FROM slot_claims WHERE source_type = 'booking' AND source_id = ?").run(id);
+      await tx.run("DELETE FROM slot_claims WHERE source_type = 'booking' AND source_id = $1", [id]);
     }
-    return getBookingDetail(db, id);
   });
+  return getBookingDetail(db, id);
 }
 
-export function getBookingDetail(db, id) {
-  const b = db.prepare('SELECT * FROM bookings WHERE id = ?').get(id);
+export async function getBookingDetail(db, id) {
+  const b = await db.one('SELECT * FROM bookings WHERE id = $1', [id]);
   if (!b) return null;
-  const slots = db.prepare(`
-    SELECT bs.court_id AS courtId, c.name AS courtName, bs.hour, bs.rate
+  const slots = await db.all(`
+    SELECT bs.court_id AS "courtId", c.name AS "courtName", bs.hour, bs.rate
       FROM booking_slots bs JOIN courts c ON c.id = bs.court_id
-     WHERE bs.booking_id = ? ORDER BY c.sort_order, bs.hour`).all(id);
-  const items = db.prepare('SELECT equipment_id AS equipmentId, name, qty, unit_price AS unitPrice, line_total AS lineTotal FROM booking_items WHERE booking_id = ?').all(id);
+     WHERE bs.booking_id = $1 ORDER BY c.sort_order, bs.hour`, [id]);
+  const items = await db.all(`SELECT equipment_id AS "equipmentId", name, qty, unit_price AS "unitPrice", line_total AS "lineTotal"
+                                FROM booking_items WHERE booking_id = $1 ORDER BY id`, [id]);
   return { ...b, slots, items };
 }
 
-export function listBookings(db, { date, status } = {}) {
+export async function listBookings(db, { date, status } = {}) {
   const where = [];
   const args = [];
-  if (date) { where.push('date = ?'); args.push(date); }
-  if (status) { where.push('status = ?'); args.push(status); }
-  const rows = db.prepare(`SELECT id FROM bookings ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY date, id`).all(...args);
-  return rows.map((r) => getBookingDetail(db, r.id));
+  if (date) { args.push(date); where.push(`date = $${args.length}`); }
+  if (status) { args.push(status); where.push(`status = $${args.length}`); }
+  const rows = await db.all(`SELECT id FROM bookings ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY date, id`, args);
+  return Promise.all(rows.map((r) => getBookingDetail(db, r.id)));
 }
 
 /** Player status lookup. Both reference and mobile must match, otherwise nothing is revealed. */
-export function findBookingForPlayer(db, reference, mobile) {
-  const b = db.prepare('SELECT id FROM bookings WHERE reference = ? AND mobile = ?').get(reference, mobile);
+export async function findBookingForPlayer(db, reference, mobile) {
+  const b = await db.one('SELECT id FROM bookings WHERE reference = $1 AND mobile = $2', [reference, mobile]);
   if (!b) return null;
-  const d = getBookingDetail(db, b.id);
+  const d = await getBookingDetail(db, b.id);
   return {
     kind: 'court', reference: d.reference, status: d.status, playerName: d.player_name, date: d.date,
     slots: d.slots, items: d.items, courtTotal: d.court_total, equipmentTotal: d.equipment_total, total: d.total,
