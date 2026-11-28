@@ -4,7 +4,7 @@ A web app for a pickleball venue. **Players** request private court time, join O
 
 Built for the Software Development Intern activity. Layout and navigation follow the provided prototype (Player and Staff views).
 
-- Stack: **Node.js 20+, Express 5, SQLite (better-sqlite3), React 19 + Vite**
+- Stack: **Node.js 22.13 or newer, Express 5, SQLite (Node's built-in `node:sqlite`), React 19 + Vite**
 - Demo data: Mactan Pickleball Club, 4 courts, Cebu time (Asia/Manila, UTC+8), Philippine pesos
 - Design decisions and trade-offs: [`docs/DESIGN.md`](docs/DESIGN.md)
 - What was tested and the results: [`docs/TESTING.md`](docs/TESTING.md)
@@ -12,6 +12,8 @@ Built for the Software Development Intern activity. Layout and navigation follow
 ---
 
 ## 1. Setup and run
+
+**Requirements:** Node.js **22.13 or newer** (developed and tested on Node 22). Nothing else: the database uses Node's built-in SQLite, so there is no native add-on to compile and no Visual Studio / build tools needed on Windows. Node may print a one-line `ExperimentalWarning: SQLite is an experimental feature`; it's harmless.
 
 ```bash
 npm install
@@ -93,7 +95,7 @@ staff_users / staff_sessions / counters
 - **One request = one date.** A player can select many hours across many courts, but on one date. Changing the date with hours selected asks first and then clears them (explained in the dialog).
 - **Shared availability.** Pending and confirmed bookings, published sessions and staff blocks all occupy court time. Overlaps across any of these are rejected (including overlapping sessions and duplicate manual bookings). Back-to-back is fine: 9–10 and 10–11 don't overlap.
 - **All-or-nothing submission.** On submit the server re-checks every hour, the equipment stock and every price inside one write transaction. If any hour or item is unavailable, nothing is saved and the player is told exactly which items to fix (with a one-click "Remove unavailable items"). If any price differs from what the player saw, nothing is saved and the updated total is shown for review.
-- **Concurrency.** Writes run in `BEGIN IMMEDIATE` transactions, and the database enforces the rules itself: the `slot_claims` primary key for court hours, a trigger for session capacity, a trigger for equipment stock, and a partial unique index for one active registration per mobile per session. Tested with 12 simultaneous browsers and with two separate server processes on one database file: exactly one wins.
+- **Concurrency.** Writes run in `BEGIN IMMEDIATE` transactions (see `server/db/index.js`), and the database enforces the rules itself: the `slot_claims` primary key for court hours, a trigger for session capacity, a trigger for equipment stock, and a partial unique index for one active registration per mobile per session. Tested with 12 simultaneous browsers and with two separate server processes on one database file: exactly one wins.
 - **Equipment stock** is per day: units held by pending and confirmed bookings on the same date count against it.
 - **Session capacity.** Pending, confirmed and checked-in registrations use capacity; waitlisted ones don't. If a player asks for a spot and the session filled up meanwhile, they are offered the waitlist instead of being queued silently. Promotion is blocked (in the UI and by the database) until a spot is free. A private lesson always has capacity 1.
 - **Status lookup** needs both the reference and the mobile number. A wrong value on either returns the same generic "not found", so references can't be probed. Mobile numbers are normalised, so `+63 917…`, `63917…` and `0917…` all match.

@@ -6,6 +6,7 @@ Notes for walking a reviewer through the approach. Each section says what was ch
 
 - **Why:** the brief needs a real backend and database shared across browsers, plus a responsive UI. Express and React are widely known, so a reviewer can read the code without learning a framework. SQLite needs no database server: `npm install && npm run seed && npm start` is the whole setup.
 - **Why not Next.js / Postgres:** both would work, but add setup (a DB server, migrations tooling) without making the booking rules any safer. The rules live in SQL constraints that port directly to Postgres if the app grows.
+- **Built-in SQLite driver (`node:sqlite`):** an earlier version used better-sqlite3, which needs a C++ compiler on Windows when no prebuilt binary matches the Node version. Node's built-in driver removes that setup risk for reviewers. The trade-off is that it's still marked experimental in Node, so it prints a warning.
 - **No ORM:** the important logic *is* SQL (constraints, triggers, transactions). Plain prepared statements keep it visible.
 
 ## 2. One table decides who holds a court hour

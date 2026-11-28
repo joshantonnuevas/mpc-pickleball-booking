@@ -82,7 +82,10 @@ export function updateCourt(db, id, body) {
   if (body.weekdayRate !== undefined) next.weekday_rate = requireInt(body.weekdayRate, 'weekday rate', { min: 0, max: 100000 });
   if (body.weekendRate !== undefined) next.weekend_rate = requireInt(body.weekendRate, 'weekend rate', { min: 0, max: 100000 });
   db.prepare(`UPDATE courts SET name=@name, mode=@mode, open_hour=@open_hour, close_hour=@close_hour,
-              weekday_rate=@weekday_rate, weekend_rate=@weekend_rate WHERE id=@id`).run(next);
+              weekday_rate=@weekday_rate, weekend_rate=@weekend_rate WHERE id=@id`).run({
+    id: next.id, name: next.name, mode: next.mode, open_hour: next.open_hour, close_hour: next.close_hour,
+    weekday_rate: next.weekday_rate, weekend_rate: next.weekend_rate,
+  });
   return next;
 }
 
