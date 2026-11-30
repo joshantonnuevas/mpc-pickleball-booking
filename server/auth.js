@@ -20,8 +20,17 @@ export async function ensureStaffUser(db) {
   const email = (process.env.STAFF_EMAIL || '').trim().toLowerCase();
   const password = process.env.STAFF_PASSWORD;
   if (!email || !password) return;
-  await db.run('INSERT INTO staff_users (email, name, password_hash) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING',
-    [email, 'Front desk', hashPassword(password)]);
+  if (password.length < 12) console.warn('STAFF_PASSWORD is short. Use at least 12 characters (a passphrase is best).');
+  const existing = await db.one('SELECT id, password_hash FROM staff_users WHERE email = $1', [email]);
+  if (!existing) {
+    await db.run('INSERT INTO staff_users (email, name, password_hash) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING',
+      [email, 'Front desk', hashPassword(password)]);
+  } else if (!bcrypt.compareSync(password, existing.password_hash)) {
+    // STAFF_PASSWORD was changed in the environment: apply it and sign out
+    // every existing staff session.
+    await db.run('UPDATE staff_users SET password_hash = $1 WHERE id = $2', [hashPassword(password), existing.id]);
+    await db.run('DELETE FROM staff_sessions WHERE user_id = $1', [existing.id]);
+  }
 }
 
 export async function login(db, email, password) {

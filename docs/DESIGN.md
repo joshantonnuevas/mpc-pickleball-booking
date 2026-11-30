@@ -47,7 +47,13 @@ The quote builder collects *every* problem (closed hour, taken hour, past hour, 
 - Status lookup requires reference **and** mobile, and both failure cases return the identical message, so the endpoint can't confirm whether a reference exists. It is also rate-limited.
 - The public availability API returns statuses only (Available, Pending, Booked…), never names.
 - Staff auth: bcrypt password hash; a random 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie (Secure in production); only the token's SHA-256 is stored. Every `/api/staff/*` route goes through `requireStaff` on the server, so hiding the UI is not the protection.
-- CSRF: state-changing API calls must be `application/json`, which a cross-site form can't send without a CORS preflight that the server never approves.
+- CSRF: state-changing API calls must be `application/json`, which a cross-site form can't send without a CORS preflight that the server never approves, and a browser `Origin` from another site is refused.
+- Rate limits live in the database (`rate_hits`), so they hold across every Vercel instance: staff sign-in 10 tries per 15 minutes per device **and** per email, status lookup 30 per 10 minutes, new requests 15 per hour per device (so one person can't fill every court with fake pending requests).
+- Security headers on every page and API response (Content-Security-Policy with no inline scripts, `frame-ancestors 'none'` against clickjacking, HSTS, nosniff); staff and sign-in responses are `Cache-Control: no-store`.
+- SQL: every value goes through `$1` parameters; nothing a user types is pasted into SQL. React escapes everything it renders. The CSV export neutralises cells starting with `= + - @` so a player's name can't run as a spreadsheet formula.
+- Staff password: the account comes from `STAFF_EMAIL` / `STAFF_PASSWORD`. Changing `STAFF_PASSWORD` in Vercel and redeploying replaces the password and signs out every staff session.
+- Supabase: Row Level Security on every table with no policies, and all privileges revoked from Supabase's `anon` / `authenticated` roles, so the public REST API key can't read or change anything.
+- `npm audit`: 0 known vulnerabilities (30 Nov 2026).
 - Secrets stay out of git: `.env`, the database and build output are ignored. If no staff password is configured, seeding generates one and prints it once.
 
 ## 7. Configurable venue

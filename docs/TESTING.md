@@ -2,7 +2,7 @@
 
 Run on 28 Nov 2026 against a freshly seeded PostgreSQL 16 database (the same engine Supabase runs).
 
-- `npm test`: **20 / 20 passed** (API and database tests, `tests/`)
+- `npm test`: **25 / 25 passed** (API and database tests, `tests/`)
 - `npm run e2e`: **11 / 11 passed** (real Chromium, desktop 1440px and iPhone 13 at 390px; screenshots in `recordings/`)
 
 ## Acceptance checks from the brief
@@ -51,3 +51,14 @@ Run on 28 Nov 2026 against a freshly seeded PostgreSQL 16 database (the same eng
 ## Deployment check
 
 The Vercel entry (`api/index.js`) was started against a brand-new empty database with three simultaneous first requests: all returned 200, the tables and demo data were created exactly once, and the staff user from the environment variables could sign in.
+
+## Security checks (`tests/security.test.js`)
+
+| Check | Result |
+|---|---|
+| Staff sign-in limit holds across two server instances on one database (10 wrong guesses, then 429, even for the right password) | ✅ Pass |
+| Request from another site's `Origin` → 403; form-encoded write → 415; empty body → 401, not a crash | ✅ Pass |
+| Security headers present; staff and sign-in responses `no-store` | ✅ Pass |
+| CSV export neutralises a name like `=HYPERLINK(...)` | ✅ Pass |
+| Changing `STAFF_PASSWORD` replaces the old password and signs out existing staff sessions | ✅ Pass |
+| `npm audit` | 0 vulnerabilities |

@@ -52,7 +52,7 @@ To check a seeded request as a player: reference `MPC-1001`, mobile `09171230001
 ### Tests
 
 ```bash
-TEST_DATABASE_URL=postgres://... npm test   # 20 API/integration tests, incl. a two-process race on one database
+TEST_DATABASE_URL=postgres://... npm test   # 25 API/integration/security tests, incl. a two-process race on one database
 npm start & npm run e2e       # 11 browser scenarios (needs Playwright + Chromium); screenshots go to recordings/
 RECORD=1 npm run e2e          # same, plus .webm screen recordings
 ```
@@ -145,7 +145,7 @@ staff_users / staff_sessions        reference numbers come from Postgres sequenc
 - Pending requests hold their hours until staff act. There is no automatic expiry yet.
 - Single staff role (no admin vs front-desk permissions). New staff users are added by re-seeding or SQL.
 - Courts can be edited but not added or removed from the UI (four demo courts are seeded; the code supports any number).
-- Rate limiting is in-memory per serverless instance, so on Vercel it is best-effort. A shared store (for example Upstash Redis) would make it strict. Staff sessions are stored in the database, so they work across instances.
+- Rate limits are per IP address, so many players behind one shared Wi-Fi share a limit (15 new requests per hour). No CAPTCHA or two-factor sign-in for staff.
 - Supabase's free tier pauses a project after a week without traffic; open the Supabase dashboard to resume it.
 
 ## 7. Project layout

@@ -112,5 +112,5 @@ export function describeDbError(err) {
   if (has(/invalid url|cannot read properties|URIError|getaddrinfo/i) || err?.code === 'ERR_INVALID_URL') return { problem: 'BAD_CONNECTION_STRING', hint: 'DATABASE_URL is not a valid connection string. If your password has symbols like @ # / ?, reset it in Supabase to letters and numbers only.' };
   if (err?.code === 'ETIMEDOUT' || err?.code === 'ECONNREFUSED' || has(/timeout/i)) return { problem: 'CANNOT_REACH_DATABASE', hint: 'Use the Transaction pooler string (port 6543), and check the Supabase project is not paused.' };
   if (has(/certificate|SSL|TLS/i)) return { problem: 'SSL', hint: 'SSL problem connecting to the database.' };
-  return { problem: 'DATABASE_ERROR', hint: msg.slice(0, 200) };
+  return { problem: 'DATABASE_ERROR', hint: 'The database returned an error. Details are in Vercel → Logs.' };
 }

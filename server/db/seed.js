@@ -64,7 +64,7 @@ export async function seed(db, { log = console.log, baseDate = manilaNow().date 
 
 /** Drop every app table so `npm run seed` can start fresh. */
 export async function resetDatabase(db) {
-  await db.run(`DROP TABLE IF EXISTS staff_sessions, staff_users, slot_claims, blocks, registrations, sessions,
+  await db.run(`DROP TABLE IF EXISTS rate_hits, staff_sessions, staff_users, slot_claims, blocks, registrations, sessions,
                 booking_items, booking_slots, bookings, equipment, courts, venue CASCADE;
                 DROP SEQUENCE IF EXISTS booking_ref_seq, session_op_ref_seq, session_co_ref_seq;`);
 }

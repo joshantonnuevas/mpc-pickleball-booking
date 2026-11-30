@@ -11,7 +11,10 @@ import { rateLimit } from '../rateLimit.js';
 
 export function publicRoutes(db) {
   const r = Router();
-  const lookupLimit = rateLimit({ windowMs: 10 * 60 * 1000, max: 30 });
+  const lookupLimit = rateLimit(db, { name: 'lookup', windowMs: 10 * 60 * 1000, max: 30 });
+  // Stops one person filling every court with fake pending requests.
+  const requestLimit = rateLimit(db, { name: 'request', windowMs: 60 * 60 * 1000, max: 15,
+    message: 'Too many requests from this device. Please contact the venue or try again later.' });
 
   r.get('/venue', async (_req, res) => {
     const now = manilaNow();
@@ -39,7 +42,7 @@ export function publicRoutes(db) {
     res.json(await buildQuote(db, parseSelection(req.body)));
   });
 
-  r.post('/bookings', async (req, res) => {
+  r.post('/bookings', requestLimit, async (req, res) => {
     const selection = parseSelection(req.body);
     const name = requireName(req.body.name);
     const mobile = requireMobile(req.body.mobile);
@@ -55,7 +58,7 @@ export function publicRoutes(db) {
     res.json({ sessions, nextDate });
   });
 
-  r.post('/sessions/:id/requests', async (req, res) => {
+  r.post('/sessions/:id/requests', requestLimit, async (req, res) => {
     const result = await requestSessionSpot(db, {
       sessionId: requireInt(req.params.id, 'session', { min: 1 }),
       name: requireName(req.body.name),

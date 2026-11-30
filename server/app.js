@@ -10,18 +10,50 @@ import { rateLimit } from './rateLimit.js';
 import { prepareDatabase } from './setup.js';
 import { describeDbError } from './db/index.js';
 
+// Browser security headers for API responses (vercel.json sets the same ones
+// for the static pages Vercel serves directly).
+function securityHeaders(_req, res, next) {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Content-Security-Policy': CSP,
+  });
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    res.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+  }
+  next();
+}
+export const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+  + "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
+  + "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+// Staff data must never be cached by the browser or a proxy.
+function noStore(_req, res, next) { res.set('Cache-Control', 'no-store'); next(); }
+
 export function createApp(db, { staticDir, autoSetup = true } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', process.env.VERCEL ? true : 'loopback'); // real client IP for rate limiting
+  app.use(securityHeaders);
   app.use(express.json({ limit: '100kb' }));
+  app.use((req, _res, next) => { if (req.body == null || typeof req.body !== 'object') req.body = {}; next(); });
   app.use(cookieParser());
 
   // CSRF guard: state-changing API calls must be JSON. Browsers can't send a
   // cross-site JSON POST without a CORS preflight, which we never approve.
   app.use('/api', (req, _res, next) => {
-    if (['POST', 'PUT', 'DELETE'].includes(req.method) && !req.is('application/json')) {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+    if (!req.is('application/json')) {
       return next(new AppError(415, 'JSON_REQUIRED', 'Requests must be sent as JSON.'));
+    }
+    // A browser always sends Origin on these requests; it must be this site.
+    const origin = req.get('origin');
+    if (origin) {
+      let host = null;
+      try { host = new URL(origin).host; } catch { /* malformed */ }
+      if (host !== req.get('host')) return next(new AppError(403, 'BAD_ORIGIN', 'Request blocked.'));
     }
     next();
   });
@@ -49,7 +81,14 @@ export function createApp(db, { staticDir, autoSetup = true } = {}) {
   });
 
   const secureCookie = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
-  app.post('/api/auth/login', rateLimit({ windowMs: 10 * 60 * 1000, max: 20 }), async (req, res) => {
+  // Two limits on sign-in: per device, and per staff email (so a password
+  // can't be guessed by spreading attempts over many devices).
+  const loginLimitIp = rateLimit(db, { name: 'login-ip', windowMs: 15 * 60 * 1000, max: 10 });
+  const loginLimitEmail = rateLimit(db, { name: 'login-email', windowMs: 15 * 60 * 1000, max: 10,
+    key: (req) => String(req.body?.email || '').trim().toLowerCase() });
+  app.use('/api/auth', noStore);
+  app.use('/api/staff', noStore);
+  app.post('/api/auth/login', loginLimitIp, loginLimitEmail, async (req, res) => {
     const result = await login(db, req.body.email, req.body.password);
     if (!result) throw new AppError(401, 'BAD_CREDENTIALS', 'Email or password is incorrect.');
     res.cookie(COOKIE, result.token, { httpOnly: true, sameSite: 'lax', secure: secureCookie, maxAge: result.maxAge, path: '/' });

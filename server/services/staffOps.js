@@ -157,7 +157,13 @@ export async function dailyReport(db, date) {
 }
 
 export function reportCsv(report) {
-  const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  // Quote every cell, and stop spreadsheet apps from running a cell that
+  // starts with = + - @ as a formula (a player could type one as their name).
+  const esc = (v) => {
+    let t = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`;
+    return `"${t.replace(/"/g, '""')}"`;
+  };
   const head = ['Reference', 'Player', 'Mobile', 'Status', 'Source', 'Courts', 'Hours', 'Quoted total (PHP)'];
   const rows = report.records.map((r) => [r.reference, r.playerName, r.mobile, r.status, r.source, r.courts, r.hours, r.total]);
   return [head, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');

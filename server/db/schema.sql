@@ -198,6 +198,13 @@ CREATE TABLE IF NOT EXISTS staff_sessions (
   expires_at bigint NOT NULL
 );
 
+-- Request counters for rate limiting (shared by all serverless instances).
+CREATE TABLE IF NOT EXISTS rate_hits (
+  bucket   text PRIMARY KEY,
+  reset_at bigint NOT NULL,
+  count    integer NOT NULL
+);
+
 -- Supabase exposes tables in the public schema through its auto-generated
 -- REST API. This app only talks to the database through its own server, so
 -- turn on Row Level Security with no policies: the REST API sees nothing.
@@ -213,3 +220,18 @@ ALTER TABLE blocks         ENABLE ROW LEVEL SECURITY;
 ALTER TABLE slot_claims    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_users    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rate_hits      ENABLE ROW LEVEL SECURITY;
+
+-- Belt and braces on Supabase: take every privilege away from the roles its
+-- public REST API uses, so even a future table without RLS stays private.
+DO $$
+DECLARE r text;
+BEGIN
+  FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', r);
+      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', r);
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', r);
+    END IF;
+  END LOOP;
+END $$;
