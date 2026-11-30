@@ -60,7 +60,6 @@ a { color: var(--green-700); }
 .brand__name { display: block; font-weight: 800; font-size: 1.1rem; letter-spacing: -.01em; }
 .brand__loc { display: block; font-size: .82rem; color: #b9c9bf; }
 .view-switch { display: flex; align-items: center; gap: 10px; }
-.view-switch__label { font-size: .65rem; letter-spacing: .14em; text-transform: uppercase; color: #b9c9bf; font-weight: 700; }
 .view-switch__group { display: flex; background: rgba(0,0,0,.25); padding: 4px; border-radius: 14px; border: 1px solid rgba(255,255,255,.08); }
 .view-switch__btn { color: #fff; text-decoration: none; padding: 8px 20px; border-radius: 10px; font-weight: 700; }
 .view-switch__btn.active { background: var(--lime); color: var(--green-900); }
@@ -388,7 +387,6 @@ button.cal-free:hover::after { content: ' · + Add'; font-weight: 700; }
   .container { width: calc(100% - 24px); }
   .card { padding: 18px; border-radius: 16px; }
   .topbar__inner { flex-wrap: wrap; }
-  .view-switch__label { display: none; }
   .view-switch__btn { padding: 8px 14px; }
   .hero { padding: 28px 0 70px; }
   .player-nav { flex-direction: column; align-items: stretch; }

@@ -30,7 +30,6 @@ export default function App() {
             </span>
           </div>
           <nav className="view-switch" aria-label="Choose view">
-            <span className="view-switch__label">Demo view</span>
             <div className="view-switch__group">
               <NavLink to="/" end className="view-switch__btn">Player</NavLink>
               <NavLink to="/staff" className="view-switch__btn">Staff</NavLink>
